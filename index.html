@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>個人財務管理 APP｜WealthNote</title>
+  <meta name="theme-color" content="#2196F3" />
+  <link rel="stylesheet" href="style.css" />
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js" defer></script>
+</head>
+<body>
+  <div id="test-mode-banner" class="test-banner hidden" role="status">
+    <span>測試資料模式（僅存於本機瀏覽器，與正式帳號資料完全區隔）</span>
+    <div class="test-banner-actions">
+      <button type="button" id="btn-reset-demo" class="btn-inline">重置範例資料</button>
+      <button type="button" id="btn-banner-login" class="btn-inline btn-inline-primary">Google 登入正式版</button>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- 桌機版左側欄 -->
+    <aside class="sidebar" aria-label="主導覽列">
+      <div class="sidebar-brand">
+        <div class="brand-logo" aria-hidden="true">W</div>
+        <div>
+          <div class="brand-title">個人財務管理 APP</div>
+          <div class="brand-sub">Personal Finance &amp; Investment</div>
+        </div>
+      </div>
+      <nav class="sidebar-nav">
+        <a href="#/" class="nav-link" data-route="/">
+          <span class="nav-icon" aria-hidden="true">🏠</span>
+          <span>首頁<small>財務總覽</small></span>
+        </a>
+        <a href="#/transactions" class="nav-link" data-route="/transactions">
+          <span class="nav-icon" aria-hidden="true">📝</span>
+          <span>記帳<small>日常收支管理</small></span>
+        </a>
+        <a href="#/portfolio" class="nav-link" data-route="/portfolio">
+          <span class="nav-icon" aria-hidden="true">📈</span>
+          <span>投資<small>股票與持股管理</small></span>
+        </a>
+        <a href="#/insights" class="nav-link" data-route="/insights">
+          <span class="nav-icon" aria-hidden="true">📊</span>
+          <span>分析<small>財務與投資分析</small></span>
+        </a>
+        <a href="#/settings" class="nav-link" data-route="/settings">
+          <span class="nav-icon" aria-hidden="true">👤</span>
+          <span>我的<small>帳戶、設定與資料</small></span>
+        </a>
+      </nav>
+      <div class="sidebar-footer">
+        <div id="auth-status-sidebar" class="auth-pill">未登入（測試模式）</div>
+        <div class="security-note">本站不會主動聯繫您要求匯款</div>
+      </div>
+    </aside>
+
+    <!-- 主內容區 -->
+    <div class="main-wrapper">
+      <header class="top-header">
+        <div class="header-text">
+          <h1>個人財務管理 APP</h1>
+          <p class="header-subtitle">Personal Finance &amp; Investment</p>
+        </div>
+        <div class="header-actions">
+          <span id="network-badge" class="status-badge online">線上同步</span>
+          <button type="button" id="btn-header-auth" class="btn btn-outline-white btn-sm">登入</button>
+        </div>
+      </header>
+
+      <main id="app-content" class="app-content" tabindex="-1">
+        <!-- 由 app.js 動態渲染頁面 -->
+      </main>
+    </div>
+  </div>
+
+  <!-- 手機版底部導覽列 -->
+  <nav class="bottom-nav" aria-label="底部導覽列">
+    <a href="#/" class="bottom-nav-item" data-route="/">
+      <span class="nav-icon" aria-hidden="true">🏠</span>
+      <span class="nav-label">首頁</span>
+    </a>
+    <a href="#/transactions" class="bottom-nav-item" data-route="/transactions">
+      <span class="nav-icon" aria-hidden="true">📝</span>
+      <span class="nav-label">記帳</span>
+    </a>
+    <a href="#/portfolio" class="bottom-nav-item" data-route="/portfolio">
+      <span class="nav-icon" aria-hidden="true">📈</span>
+      <span class="nav-label">投資</span>
+    </a>
+    <a href="#/insights" class="bottom-nav-item" data-route="/insights">
+      <span class="nav-icon" aria-hidden="true">📊</span>
+      <span class="nav-label">分析</span>
+    </a>
+    <a href="#/settings" class="bottom-nav-item" data-route="/settings">
+      <span class="nav-icon" aria-hidden="true">👤</span>
+      <span class="nav-label">我的</span>
+    </a>
+  </nav>
+
+  <!-- 常駐快速記帳按鈕 -->
+  <button type="button" id="fab-quick-add" class="fab" aria-label="快速記帳" title="快速記帳 (＋)">＋</button>
+
+  <!-- 快速記帳彈出面板 -->
+  <div id="quick-add-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="quick-add-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="quick-add-title">快速記帳</h2>
+        <button type="button" class="btn-icon" data-close-modal="quick-add-modal" aria-label="關閉">✕</button>
+      </div>
+      <form id="quick-add-form" novalidate>
+        <div class="segmented-control" role="group" aria-label="交易類型">
+          <button type="button" class="seg-btn active" data-tx-type="expense">支出</button>
+          <button type="button" class="seg-btn" data-tx-type="income">收入</button>
+          <button type="button" class="seg-btn" data-tx-type="transfer">轉帳</button>
+        </div>
+
+        <div class="form-group">
+          <label for="qa-amount">金額（新台幣元，必填）</label>
+          <input type="number" id="qa-amount" inputmode="numeric" min="1" step="1" placeholder="請輸入整數金額，例如 120" required />
+        </div>
+
+        <div class="form-group" id="qa-category-group">
+          <label for="qa-category">類別（必填）</label>
+          <select id="qa-category" required></select>
+        </div>
+
+        <div class="form-group hidden" id="qa-to-account-group">
+          <label for="qa-to-account">轉入帳戶（必填，不計入收支）</label>
+          <select id="qa-to-account"></select>
+        </div>
+
+        <details class="advanced-fields">
+          <summary>進階欄位（帳戶、日期、備註、標籤）</summary>
+          <div class="advanced-body">
+            <div class="form-row">
+              <div class="form-group">
+                <label for="qa-account">帳戶</label>
+                <select id="qa-account"></select>
+              </div>
+              <div class="form-group">
+                <label for="qa-date">日期</label>
+                <input type="date" id="qa-date" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="qa-note">備註（多行文字框）</label>
+              <textarea id="qa-note" rows="3" placeholder="可輸入消費細節、商家或備忘..."></textarea>
+            </div>
+            <div class="form-group">
+              <label for="qa-tags">標籤（以逗號分隔）</label>
+              <input type="text" id="qa-tags" placeholder="例如：固定支出, 聚餐" />
+            </div>
+          </div>
+        </details>
+
+        <div id="qa-error" class="form-error hidden" role="alert"></div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" data-close-modal="quick-add-modal">取消</button>
+          <button type="submit" class="btn btn-primary">儲存紀錄</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 通用詳細資訊／公式追溯／編輯彈窗 -->
+  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
+    <div class="modal-card modal-card-lg">
+      <div class="modal-header">
+        <h2 id="detail-modal-title">詳細資訊</h2>
+        <button type="button" class="btn-icon" data-close-modal="detail-modal" aria-label="關閉">✕</button>
+      </div>
+      <div id="detail-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- 提示訊息區 -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
