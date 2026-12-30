@@ -676,7 +676,11 @@ async function loadUserDataFromFirestore(user) {
     ? ensureDefaultCategories(categories)
     : { list: structuredClone(DEFAULT_CATEGORIES), added: [] };
   for (const cat of addedCategories) {
-    await fsMod.setDoc(fsMod.doc(db, 'users', user.uid, 'categories', cat.id), cat);
+    try {
+      await fsMod.setDoc(fsMod.doc(db, 'users', user.uid, 'categories', cat.id), cat);
+    } catch (err) {
+      console.warn('同步新增預設類別失敗：', err);
+    }
   }
 
   state.data = {
