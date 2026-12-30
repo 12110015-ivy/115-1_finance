@@ -109,7 +109,7 @@ MVP（v1.0）包含 P0：記帳、每月預算、資產總覽、帳戶管理、�
 
 - 快速新增：必填只有「金額」與「類別」；日期預設今天、帳戶預設上次使用的帳戶；備註（多行文字框）、標籤為選填，預設收合。
 - 交易類型：支出、收入、轉帳（帳戶間移轉，不計入收支）、餘額調整；股票買賣紀錄不重複計入一般生活支出。
-- 預設分類：支出（餐飲、交通、購物、居住、日用、娛樂、醫療、教育、保險、其他），收入（薪資、獎金、投資收益、其他）；可新增、改名、排序、封存，不可刪除已使用的分類。
+- 預設分類：支出（餐飲、交通、購物、居住、日用、娛樂、醫療、教育、保險、衣服、卡拉OK、聖誕禮物、房租、其他支出），收入（薪資／打工、獎金、投資收益、其他收入）；可新增、改名、排序、封存，不可刪除已使用的分類。
 - 列表與搜尋：依月份顯示，可依日期、類別、帳戶及金額搜尋紀錄；支援新增、修改與刪除，並具備空白欄位、錯誤金額及不合理資料防呆機制。
 - 明細：可查看每日收支明細及每月收支明細；月報顯示本月收入、支出、結餘，類別支出排行與佔比，並與上月比較。
 - 每月預算：可設定每月總預算及各消費類別預算，顯示預算使用比例；使用率達 80% 與 100% 時於 App 內提醒。
@@ -166,7 +166,8 @@ MVP（v1.0）包含 P0：記帳、每月預算、資產總覽、帳戶管理、�
 
 使用者故事：身為投資人，我想看到真實的報酬率，而不是券商 App 裡只看單筆的損益。
 
-- 交易紀錄：買進、賣出、現金股利、股票股利、分割／合併，含手續費與證交稅。
+- 交易紀錄：買進、賣出、現金股利、股票股利、分割／合併，含手續費與證交稅；新增股票交易表單提供「買入價（元）」與「賣出價（元）」欄位（買進／賣出時顯示，現金股利則顯示每股股利欄位）。
+- 外幣購買與換匯紀錄：於投資區提供「外幣購買與換匯紀錄」區塊，支援買入／賣出外幣（USD、JPY、EUR、HKD），外幣金額以整數最小單位儲存（如 USD 為「分」、JPY 為「圓」），自動依匯率試算台幣金額，並顯示購買總成本、參考折合台幣及預估匯兌損益；外幣買賣不重複計入一般生活收支，且參考匯率標示非即時報價。
 - 成本計算：平均成本法（v1.0），先進先出法列入 v1.1 選項。
 - 指標：未實現損益、已實現損益、股利收入、總報酬率、資金加權年化報酬率（XIRR）；時間加權報酬率（TWR）列入 v1.1。
 - 投資中心：顯示股票總市值、投資總成本、未實現損益、已實現損益、累積股息收入及整體投資報酬率；各持股以列表卡片呈現股票名稱／代號、持有股數及損益（例如：台積電 2330｜100 股｜+12.5%、鴻海 2317｜200 股｜+8.2%、聯發科 2454｜50 股｜-3.5%）。
@@ -293,6 +294,7 @@ XIRR 定義（r 為使所有現金流折現總和為 0 的年化報酬率，Cᵢ
 | `users/{uid}/categories/{categoryId}` | name、kind（expense/income）、icon、order、archived | 收支分類 |
 | `users/{uid}/transactions/{txId}` | type、amount（整數最小單位）、currency、accountId、toAccountId、categoryId、date、note、createdAt、updatedAt | 收支、轉帳、餘額調整 |
 | `users/{uid}/trades/{tradeId}` | accountId、symbol、market、side（buy/sell/cashDividend/stockDividend/split）、quantity、price、fee、tax、date | 投資交易紀錄 |
+| `users/{uid}/fxTrades/{fxId}` | side（buy/sell）、currency、foreignAmount（整數最小單位）、rate、twdAmount（整數元）、date、note | 外幣購買與換匯紀錄 |
 | `users/{uid}/assets/{assetId}` | type（property/insurance/other）、name、value、currency、valuedAt | 無市場報價的資產，手動估值 |
 | `users/{uid}/allocationTargets/default` | targets（類別→百分比）、driftThreshold | 目標配置 |
 | `users/{uid}/budgets/{yyyymm}` | total、byCategory、rollover | 每月預算（v1.0） |
@@ -335,7 +337,7 @@ service cloud.firestore {
       // 其他子集合：只允許白名單內的集合
       match /{col}/{docId} {
         allow read, write: if isOwner(uid)
-          && col in ['accounts', 'categories', 'trades', 'assets',
+          && col in ['accounts', 'categories', 'trades', 'fxTrades', 'assets',
                      'allocationTargets', 'budgets', 'goals', 'snapshots'];
       }
     }
@@ -397,7 +399,7 @@ service cloud.firestore {
 | 首頁 | `/#/` | 總資產與月變化、收支摘要、投資績效、資產配置、近期紀錄；另可查看總資產成長曲線 | v1.0 |
 | 記帳（彈出面板） | 全域 | 金額、類別、帳戶、日期，進階欄位收合 | v1.0 |
 | 記帳 | `/#/transactions` | 日常收入與支出、依日期／類別／金額搜尋、每日及每月明細、月報與預算 | v1.0 |
-| 投資 | `/#/portfolio` | 持股卡片、損益、XIRR、股利及交易紀錄；可進入個股詳細頁 | v1.0 |
+| 投資 | `/#/portfolio` | 持股卡片、損益、XIRR、股利、股票交易（買入價／賣出價）及外幣購買與換匯紀錄；可進入個股詳細頁 | v1.0 |
 | 個股詳細頁 | `/#/portfolio/:symbol` | 最近股價、平均成本、持有股數、市值、未實現損益、交易與股息紀錄 | v1.0 |
 | 帳戶管理 | `/#/accounts` | 帳戶依類型分組、小計、餘額調整 | v1.0 |
 | 資產配置 | `/#/allocation` | 實際 vs 目標、偏離度、再平衡金額 | v1.0 |

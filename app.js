@@ -382,6 +382,8 @@ export function computeHoldings(trades, marketPrices, costMethod = 'avg') {
     const lastTradePrice = h.trades.length ? h.trades[h.trades.length - 1].price : 0;
     const marketPrice = mp?.close ?? lastTradePrice;
     const priceDate = mp?.priceDate || (h.trades.length ? h.trades[h.trades.length - 1].date : today);
+    const priceTime = mp?.priceTime || '';
+    const isLive = Boolean(mp?.isLive);
     const priceSource = mp?.source || '最近交易價格（非即時報價）';
     const avgCost = h.shares > 0 ? Math.round(h.totalCost / h.shares) : 0;
     const marketValue = Math.round(h.shares * marketPrice);
@@ -401,6 +403,8 @@ export function computeHoldings(trades, marketPrices, costMethod = 'avg') {
       ...h,
       marketPrice,
       priceDate,
+      priceTime,
+      isLive,
       priceSource,
       stale: isPriceStale(priceDate),
       avgCost,
@@ -1485,6 +1489,66 @@ export function computeFxSummary(fxTrades, fxRates) {
   return { list, totalTwdCost, totalTwdValue, totalPnl: totalTwdValue - totalTwdCost };
 }
 
+async function fetchLiveQuote(symbol) {
+  const cleanSym = String(symbol || '').trim().toUpperCase();
+  if (!cleanSym) return { ok: false, error: '無效的股票代號' };
+
+  // 1. 嘗試臺灣證券交易所即時報價 API (MIS)
+  try {
+    const misUrl = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=tse_${encodeURIComponent(cleanSym)}.tw|otc_${encodeURIComponent(cleanSym)}.tw&json=1&delay=0`;
+    const res = await fetch(misUrl);
+    if (res.ok) {
+      const json = await res.json();
+      const item = json?.msgArray?.[0];
+      const rawPrice = item?.z && item.z !== '-' ? item.z : item?.y;
+      const numPrice = Number(rawPrice);
+      if (Number.isFinite(numPrice) && numPrice > 0) {
+        const dStr = item.d && item.d.length === 8
+          ? `${item.d.slice(0, 4)}-${item.d.slice(4, 6)}-${item.d.slice(6, 8)}`
+          : todayStr();
+        state.data.marketPrices[cleanSym] = {
+          name: item.n || state.data.marketPrices[cleanSym]?.name || cleanSym,
+          close: Math.round(numPrice),
+          priceDate: dStr,
+          priceTime: item.t || '',
+          source: '臺灣證券交易所即時報價 API',
+          isLive: true,
+        };
+        saveDemoData();
+        return { ok: true };
+      }
+    }
+  } catch {
+    // 若瀏覽器 CORS 阻擋 MIS，嘗試 OpenAPI
+  }
+
+  // 2. 備援：臺灣證券交易所 OpenAPI 每日收盤價
+  try {
+    const res = await fetch('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL');
+    if (res.ok) {
+      const rows = await res.json();
+      const row = Array.isArray(rows) ? rows.find((r) => r.Code === cleanSym) : null;
+      const numPrice = Number(row?.ClosingPrice);
+      if (Number.isFinite(numPrice) && numPrice > 0) {
+        state.data.marketPrices[cleanSym] = {
+          name: row.Name || state.data.marketPrices[cleanSym]?.name || cleanSym,
+          close: Math.round(numPrice),
+          priceDate: todayStr(),
+          priceTime: '',
+          source: '臺灣證券交易所 OpenAPI 收盤價',
+          isLive: true,
+        };
+        saveDemoData();
+        return { ok: true };
+      }
+    }
+  } catch {
+    // CORS 或離線
+  }
+
+  return { ok: false, error: '瀏覽器無法直接連線證交所 API（可能受 CORS 跨域限制或離線）' };
+}
+
 function renderPortfolioView() {
   const costMethod = state.data.profile?.settings?.costMethod || 'avg';
   const { holdings, summary } = computeHoldings(state.data.trades, state.data.marketPrices, costMethod);
@@ -1498,7 +1562,10 @@ function renderPortfolioView() {
           <h2 class="card-title">股票管理中心</h2>
           <span class="card-subtitle">成本法：${costMethod === 'fifo' ? '先進先出法 (FIFO)' : '平均成本法'} ｜ 僅供紀錄管理，不提供實際下單</span>
         </div>
-        <button type="button" id="btn-open-trade-modal" class="btn btn-primary btn-sm">＋ 新增股票交易／股利</button>
+        <div class="chip-row">
+          <button type="button" id="btn-fetch-live-all" class="btn btn-secondary btn-sm">🔄 同步即時報價</button>
+          <button type="button" id="btn-open-trade-modal" class="btn btn-primary btn-sm">＋ 新增股票交易／股利</button>
+        </div>
       </div>
       <div class="grid-3">
         <div class="kpi-box"><div class="kpi-label">股票總市值</div><div class="kpi-value">${formatMoney(summary.totalMarketValue)}</div></div>
@@ -1599,9 +1666,13 @@ function renderStockDetailView(symbol) {
       <div class="card-header">
         <div>
           <h2 class="card-title">${escapeHtml(h.name)}（${escapeHtml(h.symbol)}）</h2>
-          <span class="card-subtitle">資料日期：${escapeHtml(h.priceDate)} ｜ 來源：${escapeHtml(h.priceSource)}</span>
+          <span class="card-subtitle">資料日期：${escapeHtml(h.priceDate)}${h.priceTime ? ' ' + escapeHtml(h.priceTime) : ''} ｜ 來源：${escapeHtml(h.priceSource)}</span>
         </div>
-        ${h.stale ? '<span class="badge badge-warn">超過 1 個交易日未更新</span>' : '<span class="badge badge-info">非即時報價</span>'}
+        ${h.stale
+          ? '<span class="badge badge-warn">超過 1 個交易日未更新</span>'
+          : h.isLive
+            ? '<span class="badge badge-gain">即時報價</span>'
+            : '<span class="badge badge-info">非即時報價</span>'}
       </div>
 
       <div class="grid-3">
@@ -1618,7 +1689,8 @@ function renderStockDetailView(symbol) {
           <label for="manual-price">手動輸入／模擬收盤價（元）</label>
           <input type="number" id="manual-price" min="1" step="1" value="${h.marketPrice}" required />
         </div>
-        <button type="submit" class="btn btn-primary">更新股價</button>
+        <button type="submit" class="btn btn-primary">手動更新</button>
+        <button type="button" id="btn-fetch-live-single" data-symbol="${escapeHtml(h.symbol)}" class="btn btn-secondary">🔄 取得即時報價</button>
       </form>
     </section>
 
@@ -2083,7 +2155,7 @@ function bindAppEvents() {
   });
 
   // 彈窗關閉
-  document.addEventListener('click', (e) => {
+  document.addEventListener('click', async (e) => {
     const closeId = e.target.closest('[data-close-modal]')?.dataset.closeModal;
     if (closeId) closeModal(closeId);
 
@@ -2161,6 +2233,38 @@ function bindAppEvents() {
     if (e.target.id === 'btn-clear-tx-filter') {
       state.txSearch = { month: monthStr(0), categoryId: '', accountId: '', minAmount: '', maxAmount: '', keyword: '' };
       renderCurrentRoute();
+    }
+
+    if (e.target.id === 'btn-fetch-live-all') {
+      const syms = [...new Set(state.data.trades.map((t) => t.symbol))];
+      if (!syms.length) return showToast('目前沒有持股可更新報價', 'warn');
+      showToast('正在向證交所 API 取得最新報價...');
+      let okCount = 0;
+      for (const sym of syms) {
+        const res = await fetchLiveQuote(sym);
+        if (res.ok) okCount++;
+      }
+      if (okCount > 0) {
+        recordTodaySnapshot();
+        showToast(`已成功更新 ${okCount} 檔股票報價`);
+        renderCurrentRoute();
+      } else {
+        showToast('無法從瀏覽器直接連線證交所 API（可能受 CORS 限制），維持使用手動／快取價格（非即時報價）', 'warn');
+      }
+    }
+
+    const singleLiveBtn = e.target.closest('#btn-fetch-live-single');
+    if (singleLiveBtn) {
+      const sym = singleLiveBtn.dataset.symbol;
+      showToast(`正在取得 ${sym} 即時報價...`);
+      const res = await fetchLiveQuote(sym);
+      if (res.ok) {
+        recordTodaySnapshot();
+        showToast(`已更新 ${sym} 即時報價`);
+        renderCurrentRoute();
+      } else {
+        showToast(`${res.error}，維持非即時報價`, 'warn');
+      }
     }
 
     if (e.target.id === 'btn-open-trade-modal') {
@@ -2507,7 +2611,9 @@ function bindAppEvents() {
         name: existing.name,
         close: priceRes.value,
         priceDate: todayStr(),
+        priceTime: '',
         source: '使用者手動更新（非即時報價）',
+        isLive: false,
       };
       saveDemoData();
       recordTodaySnapshot();
