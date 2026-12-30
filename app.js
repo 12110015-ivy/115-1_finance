@@ -149,6 +149,7 @@ const state = {
   route: '/',
   homeAllocTab: 'class',
   insightsTab: 'finance',
+  portfolioMarketTab: 'all',
   txSearch: { month: monthStr(0), categoryId: '', accountId: '', minAmount: '', maxAmount: '', keyword: '' },
   txViewTab: 'list', // 'list' | 'report' | 'recurring' | 'csv'
   charts: {},
@@ -178,6 +179,15 @@ export function formatMoney(amountInt, showSign = false) {
   if (n < 0) return `-$${absStr}`;
   if (showSign && n > 0) return `+$${absStr}`;
   return `$${absStr}`;
+}
+
+export function formatStockMoney(amountInt, market = 'TW', showSign = false) {
+  if (market !== 'US') return formatMoney(amountInt, showSign);
+  const dollars = (Number(amountInt) || 0) / 100;
+  const absStr = Math.abs(dollars).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (dollars < 0) return `-US$${absStr}`;
+  if (showSign && dollars > 0) return `+US$${absStr}`;
+  return `US$${absStr}`;
 }
 
 export function formatPct(val, showSign = true) {
@@ -304,7 +314,7 @@ export function computeAccountBalances(accounts, transactions, trades, fxRates) 
   }));
 }
 
-export function computeHoldings(trades, marketPrices, costMethod = 'avg') {
+export function computeHoldings(trades, marketPrices, costMethod = 'avg', fxRates = null) {
   const bySymbol = new Map();
   const sortedTrades = [...trades].sort((a, b) => a.date.localeCompare(b.date));
 
@@ -396,7 +406,10 @@ export function computeHoldings(trades, marketPrices, costMethod = 'avg') {
     if (marketValue > 0) {
       flows.push({ amount: marketValue, date: today });
     }
-    allCashFlows.push(...h.cashFlows);
+    const cur = h.market === 'US' ? 'USD' : 'TWD';
+    for (const cf of h.cashFlows) {
+      allCashFlows.push({ amount: toTwdInt(cf.amount, cur, fxRates), date: cf.date });
+    }
     const xirrPct = computeXIRR(flows);
 
     list.push({
@@ -411,17 +424,23 @@ export function computeHoldings(trades, marketPrices, costMethod = 'avg') {
       marketValue,
       unrealizedPnL,
       totalPnL,
+      marketValueTwd: toTwdInt(marketValue, cur, fxRates),
+      totalCostTwd: toTwdInt(h.totalCost, cur, fxRates),
+      unrealizedPnLTwd: toTwdInt(unrealizedPnL, cur, fxRates),
+      realizedPnLTwd: toTwdInt(h.realizedPnL, cur, fxRates),
+      dividendTotalTwd: toTwdInt(h.dividendTotal, cur, fxRates),
+      investedOutflowTwd: toTwdInt(h.investedOutflow, cur, fxRates),
       returnPct,
       xirrPct,
     });
   }
 
-  const totalMarketValue = list.reduce((s, x) => s + x.marketValue, 0);
-  const totalCost = list.reduce((s, x) => s + x.totalCost, 0);
-  const totalUnrealizedPnL = list.reduce((s, x) => s + x.unrealizedPnL, 0);
-  const totalRealizedPnL = list.reduce((s, x) => s + x.realizedPnL, 0);
-  const totalDividend = list.reduce((s, x) => s + x.dividendTotal, 0);
-  const totalInvested = list.reduce((s, x) => s + x.investedOutflow, 0);
+  const totalMarketValue = list.reduce((s, x) => s + x.marketValueTwd, 0);
+  const totalCost = list.reduce((s, x) => s + x.totalCostTwd, 0);
+  const totalUnrealizedPnL = list.reduce((s, x) => s + x.unrealizedPnLTwd, 0);
+  const totalRealizedPnL = list.reduce((s, x) => s + x.realizedPnLTwd, 0);
+  const totalDividend = list.reduce((s, x) => s + x.dividendTotalTwd, 0);
+  const totalInvested = list.reduce((s, x) => s + x.investedOutflowTwd, 0);
   const grandTotalPnL = totalUnrealizedPnL + totalRealizedPnL + totalDividend;
   const totalReturnPct = (totalCost > 0 ? totalCost : totalInvested) > 0
     ? (grandTotalPnL / (totalCost > 0 ? totalCost : totalInvested)) * 100
@@ -473,7 +492,8 @@ export function computeOverview(d) {
   const { holdings, summary: stockSummary } = computeHoldings(
     d.trades,
     d.marketPrices,
-    d.profile?.settings?.costMethod || 'avg'
+    d.profile?.settings?.costMethod || 'avg',
+    d.fxRates
   );
 
   let cashTotal = 0;
@@ -1551,7 +1571,10 @@ async function fetchLiveQuote(symbol) {
 
 function renderPortfolioView() {
   const costMethod = state.data.profile?.settings?.costMethod || 'avg';
-  const { holdings, summary } = computeHoldings(state.data.trades, state.data.marketPrices, costMethod);
+  const { holdings, summary } = computeHoldings(state.data.trades, state.data.marketPrices, costMethod, state.data.fxRates);
+  const filteredHoldings = state.portfolioMarketTab === 'all'
+    ? holdings
+    : holdings.filter((h) => (h.market || 'TW') === state.portfolioMarketTab);
   const fxSummary = computeFxSummary(state.data.fxTrades, state.data.fxRates);
   const fxList = [...(state.data.fxTrades || [])].sort((a, b) => b.date.localeCompare(a.date));
 
@@ -1587,21 +1610,29 @@ function renderPortfolioView() {
       <div class="card-header">
         <h3 class="card-title">持股列表卡片（點擊進入個股詳細頁）</h3>
       </div>
-      ${holdings.length ? holdings.map((h) => `
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab-btn ${state.portfolioMarketTab === 'all' ? 'active' : ''}" data-market-tab="all">全部 (${holdings.length})</button>
+        <button type="button" class="tab-btn ${state.portfolioMarketTab === 'TW' ? 'active' : ''}" data-market-tab="TW">台股 (${holdings.filter((x) => (x.market || 'TW') === 'TW').length})</button>
+        <button type="button" class="tab-btn ${state.portfolioMarketTab === 'US' ? 'active' : ''}" data-market-tab="US">美股 (${holdings.filter((x) => x.market === 'US').length})</button>
+      </div>
+      ${filteredHoldings.length ? filteredHoldings.map((h) => `
         <div class="stock-card" data-open-stock="${escapeHtml(h.symbol)}">
           <div>
-            <div class="stock-name">${escapeHtml(h.name)} <span class="card-subtitle">${escapeHtml(h.symbol)}</span></div>
+            <div class="stock-name">
+              <span class="badge badge-info">${h.market === 'US' ? '美股' : '台股'}</span>
+              ${escapeHtml(h.name)} <span class="card-subtitle">${escapeHtml(h.symbol)}</span>
+            </div>
             <div class="stock-meta">
-              持有 ${h.shares.toLocaleString('zh-TW')} 股 ｜ 均價 ${formatMoney(h.avgCost)} ｜ 參考價 ${formatMoney(h.marketPrice)}
+              持有 ${h.shares.toLocaleString('zh-TW')} 股 ｜ 均價 ${formatStockMoney(h.avgCost, h.market)} ｜ 參考價 ${formatStockMoney(h.marketPrice, h.market)}
               ${h.stale ? '<span class="badge badge-warn">價格可能過期</span>' : ''}
             </div>
           </div>
           <div class="stock-right">
             <div class="kpi-value ${h.returnPct >= 0 ? 'gain' : 'loss'}">${formatPct(h.returnPct)}</div>
-            <div class="stock-meta">市值 ${formatMoney(h.marketValue)}</div>
+            <div class="stock-meta">市值 ${formatStockMoney(h.marketValue, h.market)}${h.market === 'US' ? `（約 ${formatMoney(h.marketValueTwd)}）` : ''}</div>
           </div>
         </div>
-      `).join('') : '<p>尚無持股交易紀錄，請點擊上方「＋ 新增股票交易／股利」。</p>'}
+      `).join('') : '<p>此分類尚無持股交易紀錄，請點擊上方「＋ 新增股票交易／股利」。</p>'}
     </section>
 
     <section class="card">
@@ -1649,7 +1680,7 @@ function renderPortfolioView() {
 
 function renderStockDetailView(symbol) {
   const costMethod = state.data.profile?.settings?.costMethod || 'avg';
-  const { holdings } = computeHoldings(state.data.trades, state.data.marketPrices, costMethod);
+  const { holdings } = computeHoldings(state.data.trades, state.data.marketPrices, costMethod, state.data.fxRates);
   const h = holdings.find((x) => x.symbol === symbol);
   if (!h) {
     return `<div class="card"><p>找不到代號 ${escapeHtml(symbol)} 的持股資料。</p><a href="#/portfolio" class="btn btn-secondary">返回投資中心</a></div>`;
@@ -1676,18 +1707,18 @@ function renderStockDetailView(symbol) {
       </div>
 
       <div class="grid-3">
-        <div class="kpi-box"><div class="kpi-label">最近更新股價</div><div class="kpi-value">${formatMoney(h.marketPrice)}</div></div>
-        <div class="kpi-box"><div class="kpi-label">平均持有成本</div><div class="kpi-value">${formatMoney(h.avgCost)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">最近更新股價</div><div class="kpi-value">${formatStockMoney(h.marketPrice, h.market)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">平均持有成本</div><div class="kpi-value">${formatStockMoney(h.avgCost, h.market)}</div></div>
         <div class="kpi-box"><div class="kpi-label">持有股數</div><div class="kpi-value">${h.shares.toLocaleString('zh-TW')} 股</div></div>
-        <div class="kpi-box"><div class="kpi-label">目前市值</div><div class="kpi-value">${formatMoney(h.marketValue)}</div></div>
-        <div class="kpi-box"><div class="kpi-label">未實現損益</div><div class="kpi-value ${h.unrealizedPnL >= 0 ? 'gain' : 'loss'}">${formatMoney(h.unrealizedPnL, true)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">目前市值</div><div class="kpi-value">${formatStockMoney(h.marketValue, h.market)}${h.market === 'US' ? ` <small class="card-subtitle">(${formatMoney(h.marketValueTwd)})</small>` : ''}</div></div>
+        <div class="kpi-box"><div class="kpi-label">未實現損益</div><div class="kpi-value ${h.unrealizedPnL >= 0 ? 'gain' : 'loss'}">${formatStockMoney(h.unrealizedPnL, h.market, true)}</div></div>
         <div class="kpi-box"><div class="kpi-label">總報酬率 / XIRR</div><div class="kpi-value ${h.returnPct >= 0 ? 'gain' : 'loss'}">${formatPct(h.returnPct)} / ${h.xirrPct !== null ? formatPct(h.xirrPct) : '—'}</div></div>
       </div>
 
       <form id="update-price-form" style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">
         <div class="form-group" style="margin:0;flex:1;min-width:160px;">
-          <label for="manual-price">手動輸入／模擬收盤價（元）</label>
-          <input type="number" id="manual-price" min="1" step="1" value="${h.marketPrice}" required />
+          <label for="manual-price">手動輸入／模擬收盤價（${h.market === 'US' ? 'USD 美元' : 'TWD 元'}）</label>
+          <input type="number" id="manual-price" min="${h.market === 'US' ? '0.01' : '1'}" step="${h.market === 'US' ? '0.01' : '1'}" value="${h.market === 'US' ? (h.marketPrice / 100).toFixed(2) : h.marketPrice}" required />
         </div>
         <button type="submit" class="btn btn-primary">手動更新</button>
         <button type="button" id="btn-fetch-live-single" data-symbol="${escapeHtml(h.symbol)}" class="btn btn-secondary">🔄 取得即時報價</button>
@@ -1705,8 +1736,8 @@ function renderStockDetailView(symbol) {
                 <td>${t.date}</td>
                 <td>${t.side === 'buy' ? '買進' : '賣出'}</td>
                 <td class="num">${t.quantity}</td>
-                <td class="num">${formatMoney(t.price)}</td>
-                <td class="num">${formatMoney((t.fee || 0) + (t.tax || 0))}</td>
+                <td class="num">${formatStockMoney(t.price, h.market)}</td>
+                <td class="num">${formatStockMoney((t.fee || 0) + (t.tax || 0), h.market)}</td>
                 <td class="num"><button type="button" class="btn btn-sm btn-danger" data-del-trade="${t.id}">刪除</button></td>
               </tr>
             `).join('') : '<tr><td colspan="6">無買賣紀錄。</td></tr>'}
@@ -2201,6 +2232,11 @@ function bindAppEvents() {
       state.insightsTab = insTab;
       renderCurrentRoute();
     }
+    const marketTab = e.target.closest('[data-market-tab]')?.dataset.marketTab;
+    if (marketTab) {
+      state.portfolioMarketTab = marketTab;
+      renderCurrentRoute();
+    }
 
     const stockSym = e.target.closest('[data-open-stock]')?.dataset.openStock;
     if (stockSym) navigate(`#/portfolio/${encodeURIComponent(stockSym)}`);
@@ -2272,6 +2308,12 @@ function bindAppEvents() {
       openDetailModal('新增股票交易／股利紀錄', `
         <form id="add-trade-form">
           <div class="form-row">
+            <div class="form-group"><label>市場分類</label>
+              <select id="tr-market">
+                <option value="TW">台股（新台幣元）</option>
+                <option value="US">美股（美元 USD）</option>
+              </select>
+            </div>
             <div class="form-group"><label>交易類型</label>
               <select id="tr-side">
                 <option value="buy">買進</option>
@@ -2283,13 +2325,13 @@ function bindAppEvents() {
             <div class="form-group"><label>交割帳戶</label>
               <select id="tr-acc">${activeAccs.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join('')}</select>
             </div>
-            <div class="form-group"><label>股票代號</label><input type="text" id="tr-sym" required placeholder="例如 2330" /></div>
-            <div class="form-group"><label>股票名稱</label><input type="text" id="tr-name" required placeholder="例如 台積電" /></div>
+            <div class="form-group"><label>股票代號</label><input type="text" id="tr-sym" required placeholder="台股 2330 / 美股 AAPL" /></div>
+            <div class="form-group"><label>股票名稱</label><input type="text" id="tr-name" required placeholder="台積電 / Apple" /></div>
             <div class="form-group"><label>股數（整數）</label><input type="number" id="tr-qty" min="1" step="1" required /></div>
-            <div class="form-group" id="tr-buy-group"><label for="tr-buy-price">買入價（元）</label><input type="number" id="tr-buy-price" min="0" step="1" placeholder="買進時必填" /></div>
-            <div class="form-group" id="tr-sell-group"><label for="tr-sell-price">賣出價（元）</label><input type="number" id="tr-sell-price" min="0" step="1" placeholder="賣出時必填（可選填）" /></div>
-            <div class="form-group hidden" id="tr-div-group"><label for="tr-div-price">每股股利（元）</label><input type="number" id="tr-div-price" min="0" step="1" placeholder="例如 4" /></div>
-            <div class="form-group"><label>手續費（元）</label><input type="number" id="tr-fee" min="0" step="1" value="0" /></div>
+            <div class="form-group" id="tr-buy-group"><label for="tr-buy-price">買入價（<span id="tr-cur-unit-1">元</span>）</label><input type="number" id="tr-buy-price" min="0" step="0.01" placeholder="買進時必填" /></div>
+            <div class="form-group" id="tr-sell-group"><label for="tr-sell-price">賣出價（<span id="tr-cur-unit-2">元</span>）</label><input type="number" id="tr-sell-price" min="0" step="0.01" placeholder="賣出時必填（可選填）" /></div>
+            <div class="form-group hidden" id="tr-div-group"><label for="tr-div-price">每股股利（<span id="tr-cur-unit-3">元</span>）</label><input type="number" id="tr-div-price" min="0" step="0.01" placeholder="例如 4" /></div>
+            <div class="form-group"><label>手續費（<span id="tr-cur-unit-4">元</span>）</label><input type="number" id="tr-fee" min="0" step="0.01" value="0" /></div>
             <div class="form-group"><label>交易日期</label><input type="date" id="tr-date" value="${todayStr()}" required /></div>
           </div>
           <button type="submit" class="btn btn-primary">儲存交易紀錄</button>
@@ -2500,15 +2542,27 @@ function bindAppEvents() {
 
     if (e.target.id === 'add-trade-form') {
       e.preventDefault();
+      const market = document.getElementById('tr-market')?.value || 'TW';
       const side = document.getElementById('tr-side').value;
       const qtyRes = parseIntAmount(document.getElementById('tr-qty').value, false);
       if (!qtyRes.ok) {
         return showToast('股數必須為大於 0 的整數', 'error');
       }
+      const parseStockPrice = (raw, allowZero = false) => {
+        if (market === 'US') {
+          if (raw === null || raw === undefined || String(raw).trim() === '') return { ok: false, error: '請輸入美元價格' };
+          const num = Number(raw);
+          if (!Number.isFinite(num) || (allowZero ? num < 0 : num <= 0)) return { ok: false, error: '美元價格無效' };
+          return { ok: true, value: Math.round(num * 100) };
+        }
+        return parseIntAmount(raw, allowZero);
+      };
+
       const accountId = document.getElementById('tr-acc').value;
       const symbol = document.getElementById('tr-sym').value.trim().toUpperCase();
       const name = document.getElementById('tr-name').value.trim();
-      const fee = Math.max(0, Number(document.getElementById('tr-fee').value) || 0);
+      const rawFee = Math.max(0, Number(document.getElementById('tr-fee').value) || 0);
+      const fee = market === 'US' ? Math.round(rawFee * 100) : Math.round(rawFee);
       const date = document.getElementById('tr-date').value || todayStr();
 
       const buyRaw = document.getElementById('tr-buy-price')?.value ?? '';
@@ -2517,26 +2571,26 @@ function bindAppEvents() {
 
       const tradesToCreate = [];
       if (side === 'buy') {
-        const buyRes = parseIntAmount(buyRaw, false);
-        if (!buyRes.ok) return showToast('請輸入有效的買入價（整數大於 0）', 'error');
+        const buyRes = parseStockPrice(buyRaw, false);
+        if (!buyRes.ok) return showToast('請輸入有效的買入價', 'error');
         tradesToCreate.push({ side: 'buy', price: buyRes.value, fee });
         if (sellRaw !== '') {
-          const sellRes = parseIntAmount(sellRaw, false);
-          if (!sellRes.ok) return showToast('賣出價必須為大於 0 的整數', 'error');
+          const sellRes = parseStockPrice(sellRaw, false);
+          if (!sellRes.ok) return showToast('賣出價格式不正確', 'error');
           tradesToCreate.push({ side: 'sell', price: sellRes.value, fee: 0 });
         }
       } else if (side === 'sell') {
-        const sellRes = parseIntAmount(sellRaw, false);
-        if (!sellRes.ok) return showToast('請輸入有效的賣出價（整數大於 0）', 'error');
+        const sellRes = parseStockPrice(sellRaw, false);
+        if (!sellRes.ok) return showToast('請輸入有效的賣出價', 'error');
         if (buyRaw !== '') {
-          const buyRes = parseIntAmount(buyRaw, false);
-          if (!buyRes.ok) return showToast('買入價必須為大於 0 的整數', 'error');
+          const buyRes = parseStockPrice(buyRaw, false);
+          if (!buyRes.ok) return showToast('買入價格式不正確', 'error');
           tradesToCreate.push({ side: 'buy', price: buyRes.value, fee: 0 });
         }
         tradesToCreate.push({ side: 'sell', price: sellRes.value, fee });
       } else if (side === 'cashDividend') {
-        const divRes = parseIntAmount(divRaw, true);
-        if (!divRes.ok || divRes.value < 0) return showToast('請輸入有效的每股股利（整數）', 'error');
+        const divRes = parseStockPrice(divRaw, true);
+        if (!divRes.ok || divRes.value < 0) return showToast('請輸入有效的每股股利', 'error');
         tradesToCreate.push({ side: 'cashDividend', price: divRes.value, fee });
       } else {
         tradesToCreate.push({ side: 'stockDividend', price: 0, fee: 0 });
@@ -2549,7 +2603,7 @@ function bindAppEvents() {
           accountId,
           symbol,
           name,
-          market: 'TW',
+          market,
           side: item.side,
           quantity: qtyRes.value,
           price: item.price,
@@ -2604,12 +2658,21 @@ function bindAppEvents() {
     if (e.target.id === 'update-price-form') {
       e.preventDefault();
       const symbol = decodeURIComponent(state.route.replace('/portfolio/', ''));
-      const priceRes = parseIntAmount(document.getElementById('manual-price').value, false);
-      if (!priceRes.ok) return showToast(priceRes.error, 'error');
+      const isUs = state.data.trades.some((t) => t.symbol === symbol && t.market === 'US');
+      const rawVal = Number(document.getElementById('manual-price').value);
+      let closeInt = 0;
+      if (isUs) {
+        if (!Number.isFinite(rawVal) || rawVal <= 0) return showToast('請輸入有效的美元股價', 'error');
+        closeInt = Math.round(rawVal * 100);
+      } else {
+        const priceRes = parseIntAmount(rawVal, false);
+        if (!priceRes.ok) return showToast(priceRes.error, 'error');
+        closeInt = priceRes.value;
+      }
       const existing = state.data.marketPrices[symbol] || { name: symbol };
       state.data.marketPrices[symbol] = {
         name: existing.name,
-        close: priceRes.value,
+        close: closeInt,
         priceDate: todayStr(),
         priceTime: '',
         source: '使用者手動更新（非即時報價）',
@@ -2747,6 +2810,14 @@ function bindAppEvents() {
   });
 
   document.addEventListener('change', async (e) => {
+    if (e.target.id === 'tr-market') {
+      const unit = e.target.value === 'US' ? '美元 USD' : '元';
+      ['tr-cur-unit-1', 'tr-cur-unit-2', 'tr-cur-unit-3', 'tr-cur-unit-4'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = unit;
+      });
+    }
+
     if (e.target.id === 'tr-side') {
       const side = e.target.value;
       const isBuyOrSell = side === 'buy' || side === 'sell';
