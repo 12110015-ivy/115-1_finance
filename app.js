@@ -100,7 +100,13 @@ function createSeedDemoData() {
     },
     fxRates: {
       USDTWD: { rate: 32.5, rateDate: today, source: '範例參考匯率' },
+      JPYTWD: { rate: 0.215, rateDate: today, source: '範例參考匯率' },
+      EURTWD: { rate: 34.8, rateDate: today, source: '範例參考匯率' },
+      HKDTWD: { rate: 4.18, rateDate: today, source: '範例參考匯率' },
     },
+    fxTrades: [
+      { id: 'fx-1', side: 'buy', currency: 'USD', foreignAmount: 50000, rate: 32.1, twdAmount: 16050, date: dateInMonth(-1, 14), note: '定期換匯美金（500.00 USD）' },
+    ],
     allocationTargets: {
       targets: { cash: 40, stock: 55, other: 5 },
       driftThreshold: 5,
@@ -655,7 +661,7 @@ async function loadUserDataFromFirestore(user) {
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   };
 
-  const [accounts, categories, transactions, trades, assets, budgetsList, goals, snapshots, recurring] =
+  const [accounts, categories, transactions, trades, assets, budgetsList, goals, snapshots, recurring, fxTrades] =
     await Promise.all([
       loadCol('accounts'),
       loadCol('categories'),
@@ -666,6 +672,7 @@ async function loadUserDataFromFirestore(user) {
       loadCol('goals'),
       loadCol('snapshots'),
       loadCol('recurring'),
+      loadCol('fxTrades'),
     ]);
 
   const allocSnap = await fsMod.getDoc(fsMod.doc(db, 'users', user.uid, 'allocationTargets', 'default'));
@@ -697,6 +704,7 @@ async function loadUserDataFromFirestore(user) {
     goals,
     snapshots,
     recurring,
+    fxTrades: fxTrades || [],
   };
 }
 
@@ -1431,9 +1439,57 @@ function renderTransactionsView() {
   `;
 }
 
+export function formatForeignAmount(smallestInt, currency) {
+  if (currency === 'JPY') {
+    return `${Math.round(smallestInt).toLocaleString('zh-TW')} JPY`;
+  }
+  return `${(smallestInt / 100).toLocaleString('zh-TW', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+}
+
+export function computeFxSummary(fxTrades, fxRates) {
+  const byCur = new Map();
+  const sorted = [...(fxTrades || [])].sort((a, b) => a.date.localeCompare(b.date));
+  for (const fx of sorted) {
+    if (!byCur.has(fx.currency)) {
+      byCur.set(fx.currency, { currency: fx.currency, foreignAmount: 0, twdCost: 0 });
+    }
+    const item = byCur.get(fx.currency);
+    if (fx.side === 'buy') {
+      item.foreignAmount += fx.foreignAmount;
+      item.twdCost += fx.twdAmount;
+    } else {
+      const ratio = item.foreignAmount > 0 ? Math.min(1, fx.foreignAmount / item.foreignAmount) : 0;
+      item.foreignAmount = Math.max(0, item.foreignAmount - fx.foreignAmount);
+      item.twdCost = Math.max(0, item.twdCost - Math.round(item.twdCost * ratio));
+    }
+  }
+  const list = [];
+  let totalTwdCost = 0;
+  let totalTwdValue = 0;
+  for (const item of byCur.values()) {
+    const rateObj = fxRates?.[`${item.currency}TWD`];
+    const rate = rateObj?.rate || 1;
+    const divisor = item.currency === 'JPY' ? 1 : 100;
+    const twdValue = Math.round((item.foreignAmount / divisor) * rate);
+    const pnl = twdValue - item.twdCost;
+    totalTwdCost += item.twdCost;
+    totalTwdValue += twdValue;
+    list.push({
+      ...item,
+      rate,
+      rateDate: rateObj?.rateDate || todayStr(),
+      twdValue,
+      pnl,
+    });
+  }
+  return { list, totalTwdCost, totalTwdValue, totalPnl: totalTwdValue - totalTwdCost };
+}
+
 function renderPortfolioView() {
   const costMethod = state.data.profile?.settings?.costMethod || 'avg';
   const { holdings, summary } = computeHoldings(state.data.trades, state.data.marketPrices, costMethod);
+  const fxSummary = computeFxSummary(state.data.fxTrades, state.data.fxRates);
+  const fxList = [...(state.data.fxTrades || [])].sort((a, b) => b.date.localeCompare(a.date));
 
   return `
     <section class="card">
@@ -1479,6 +1535,47 @@ function renderPortfolioView() {
           </div>
         </div>
       `).join('') : '<p>尚無持股交易紀錄，請點擊上方「＋ 新增股票交易／股利」。</p>'}
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">外幣購買與換匯紀錄</h3>
+          <span class="card-subtitle">外幣買賣不計入一般生活收支 ｜ 參考匯率非即時報價</span>
+        </div>
+        <button type="button" id="btn-open-fx-modal" class="btn btn-primary btn-sm">＋ 新增購買外幣</button>
+      </div>
+      <div class="grid-3" style="margin-bottom:12px;">
+        <div class="kpi-box"><div class="kpi-label">外幣購買總成本</div><div class="kpi-value">${formatMoney(fxSummary.totalTwdCost)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">外幣參考折合台幣</div><div class="kpi-value">${formatMoney(fxSummary.totalTwdValue)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">預估匯兌損益</div><div class="kpi-value ${fxSummary.totalPnl >= 0 ? 'gain' : 'loss'}">${formatMoney(fxSummary.totalPnl, true)}</div></div>
+      </div>
+      ${fxSummary.list.length ? `
+        <div class="chip-row" style="margin-bottom:12px;">
+          ${fxSummary.list.map((c) => `
+            <span class="badge badge-info">${escapeHtml(c.currency)} 持有 ${formatForeignAmount(c.foreignAmount, c.currency)}（參考匯率 ${c.rate}，損益 ${formatMoney(c.pnl, true)}）</span>
+          `).join('')}
+        </div>
+      ` : ''}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>日期</th><th>類型</th><th>幣別</th><th class="num">外幣金額</th><th class="num">匯率</th><th class="num">台幣金額</th><th>備註</th><th class="num">操作</th></tr></thead>
+          <tbody>
+            ${fxList.length ? fxList.map((fx) => `
+              <tr>
+                <td>${escapeHtml(fx.date)}</td>
+                <td><span class="badge ${fx.side === 'buy' ? 'badge-info' : 'badge-warn'}">${fx.side === 'buy' ? '買入外幣' : '賣出外幣'}</span></td>
+                <td>${escapeHtml(fx.currency)}</td>
+                <td class="num">${formatForeignAmount(fx.foreignAmount, fx.currency)}</td>
+                <td class="num">${fx.rate}</td>
+                <td class="num">${formatMoney(fx.twdAmount)}</td>
+                <td>${escapeHtml(fx.note || '')}</td>
+                <td class="num"><button type="button" class="btn btn-sm btn-danger" data-del-fx="${fx.id}">刪除</button></td>
+              </tr>
+            `).join('') : '<tr><td colspan="8">尚無購買外幣紀錄，請點擊右上方「＋ 新增購買外幣」。</td></tr>'}
+          </tbody>
+        </table>
+      </div>
     </section>
   `;
 }
@@ -2085,7 +2182,9 @@ function bindAppEvents() {
             <div class="form-group"><label>股票代號</label><input type="text" id="tr-sym" required placeholder="例如 2330" /></div>
             <div class="form-group"><label>股票名稱</label><input type="text" id="tr-name" required placeholder="例如 台積電" /></div>
             <div class="form-group"><label>股數（整數）</label><input type="number" id="tr-qty" min="1" step="1" required /></div>
-            <div class="form-group"><label>單價／每股股利（元）</label><input type="number" id="tr-price" min="0" step="1" required /></div>
+            <div class="form-group" id="tr-buy-group"><label for="tr-buy-price">買入價（元）</label><input type="number" id="tr-buy-price" min="0" step="1" placeholder="買進時必填" /></div>
+            <div class="form-group" id="tr-sell-group"><label for="tr-sell-price">賣出價（元）</label><input type="number" id="tr-sell-price" min="0" step="1" placeholder="賣出時必填（可選填）" /></div>
+            <div class="form-group hidden" id="tr-div-group"><label for="tr-div-price">每股股利（元）</label><input type="number" id="tr-div-price" min="0" step="1" placeholder="例如 4" /></div>
             <div class="form-group"><label>手續費（元）</label><input type="number" id="tr-fee" min="0" step="1" value="0" /></div>
             <div class="form-group"><label>交易日期</label><input type="date" id="tr-date" value="${todayStr()}" required /></div>
           </div>
@@ -2101,6 +2200,45 @@ function bindAppEvents() {
       deleteDocFromFirestore('trades', delTradeId);
       recordTodaySnapshot();
       showToast('已刪除股票交易紀錄');
+      renderCurrentRoute();
+    }
+
+    if (e.target.id === 'btn-open-fx-modal') {
+      const defRate = state.data.fxRates?.USDTWD?.rate || 32.5;
+      openDetailModal('新增購買外幣／換匯紀錄', `
+        <form id="add-fx-form">
+          <div class="form-row">
+            <div class="form-group"><label for="fx-side">交易類型</label>
+              <select id="fx-side">
+                <option value="buy">買入外幣</option>
+                <option value="sell">賣出外幣（換回台幣）</option>
+              </select>
+            </div>
+            <div class="form-group"><label for="fx-cur">外幣幣別</label>
+              <select id="fx-cur">
+                <option value="USD">USD 美元</option>
+                <option value="JPY">JPY 日圓</option>
+                <option value="EUR">EUR 歐元</option>
+                <option value="HKD">HKD 港幣</option>
+              </select>
+            </div>
+            <div class="form-group"><label for="fx-amt">外幣金額</label><input type="number" id="fx-amt" min="0.01" step="0.01" required placeholder="例如 100" /></div>
+            <div class="form-group"><label for="fx-rate">換匯匯率</label><input type="number" id="fx-rate" min="0.001" step="0.001" value="${defRate}" required /></div>
+            <div class="form-group"><label for="fx-twd">台幣金額（整數元）</label><input type="number" id="fx-twd" min="1" step="1" required placeholder="自動計算或手動輸入" /></div>
+            <div class="form-group"><label for="fx-date">交易日期</label><input type="date" id="fx-date" value="${todayStr()}" required /></div>
+          </div>
+          <div class="form-group"><label for="fx-note">備註（多行文字框）</label><textarea id="fx-note" rows="2" placeholder="例如：銀行網銀換匯"></textarea></div>
+          <button type="submit" class="btn btn-primary">儲存外幣紀錄</button>
+        </form>
+      `);
+    }
+
+    const delFxId = e.target.closest('[data-del-fx]')?.dataset.delFx;
+    if (delFxId) {
+      state.data.fxTrades = (state.data.fxTrades || []).filter((f) => f.id !== delFxId);
+      saveDemoData();
+      deleteDocFromFirestore('fxTrades', delFxId);
+      showToast('已刪除購買外幣紀錄');
       renderCurrentRoute();
     }
 
@@ -2260,32 +2398,102 @@ function bindAppEvents() {
       e.preventDefault();
       const side = document.getElementById('tr-side').value;
       const qtyRes = parseIntAmount(document.getElementById('tr-qty').value, false);
-      const priceRes = parseIntAmount(document.getElementById('tr-price').value, true);
-      if (!qtyRes.ok || !priceRes.ok || priceRes.value < 0) {
-        return showToast('股數與價格必須為有效整數', 'error');
+      if (!qtyRes.ok) {
+        return showToast('股數必須為大於 0 的整數', 'error');
       }
-      const tr = {
-        id: `tr-${Date.now()}`,
-        accountId: document.getElementById('tr-acc').value,
-        symbol: document.getElementById('tr-sym').value.trim().toUpperCase(),
-        name: document.getElementById('tr-name').value.trim(),
-        market: 'TW',
-        side,
-        quantity: qtyRes.value,
-        price: priceRes.value,
-        fee: Math.max(0, Number(document.getElementById('tr-fee').value) || 0),
-        tax: 0,
-        date: document.getElementById('tr-date').value || todayStr(),
-      };
-      state.data.trades.push(tr);
-      if (!state.data.marketPrices[tr.symbol] && side === 'buy') {
-        state.data.marketPrices[tr.symbol] = { name: tr.name, close: tr.price, priceDate: tr.date, source: '交易價預設（非即時報價）' };
+      const accountId = document.getElementById('tr-acc').value;
+      const symbol = document.getElementById('tr-sym').value.trim().toUpperCase();
+      const name = document.getElementById('tr-name').value.trim();
+      const fee = Math.max(0, Number(document.getElementById('tr-fee').value) || 0);
+      const date = document.getElementById('tr-date').value || todayStr();
+
+      const buyRaw = document.getElementById('tr-buy-price')?.value ?? '';
+      const sellRaw = document.getElementById('tr-sell-price')?.value ?? '';
+      const divRaw = document.getElementById('tr-div-price')?.value ?? '';
+
+      const tradesToCreate = [];
+      if (side === 'buy') {
+        const buyRes = parseIntAmount(buyRaw, false);
+        if (!buyRes.ok) return showToast('請輸入有效的買入價（整數大於 0）', 'error');
+        tradesToCreate.push({ side: 'buy', price: buyRes.value, fee });
+        if (sellRaw !== '') {
+          const sellRes = parseIntAmount(sellRaw, false);
+          if (!sellRes.ok) return showToast('賣出價必須為大於 0 的整數', 'error');
+          tradesToCreate.push({ side: 'sell', price: sellRes.value, fee: 0 });
+        }
+      } else if (side === 'sell') {
+        const sellRes = parseIntAmount(sellRaw, false);
+        if (!sellRes.ok) return showToast('請輸入有效的賣出價（整數大於 0）', 'error');
+        if (buyRaw !== '') {
+          const buyRes = parseIntAmount(buyRaw, false);
+          if (!buyRes.ok) return showToast('買入價必須為大於 0 的整數', 'error');
+          tradesToCreate.push({ side: 'buy', price: buyRes.value, fee: 0 });
+        }
+        tradesToCreate.push({ side: 'sell', price: sellRes.value, fee });
+      } else if (side === 'cashDividend') {
+        const divRes = parseIntAmount(divRaw, true);
+        if (!divRes.ok || divRes.value < 0) return showToast('請輸入有效的每股股利（整數）', 'error');
+        tradesToCreate.push({ side: 'cashDividend', price: divRes.value, fee });
+      } else {
+        tradesToCreate.push({ side: 'stockDividend', price: 0, fee: 0 });
       }
+
+      for (let i = 0; i < tradesToCreate.length; i++) {
+        const item = tradesToCreate[i];
+        const tr = {
+          id: `tr-${Date.now()}-${i}`,
+          accountId,
+          symbol,
+          name,
+          market: 'TW',
+          side: item.side,
+          quantity: qtyRes.value,
+          price: item.price,
+          fee: item.fee,
+          tax: 0,
+          date,
+        };
+        state.data.trades.push(tr);
+        if (!state.data.marketPrices[tr.symbol] && item.side === 'buy') {
+          state.data.marketPrices[tr.symbol] = { name: tr.name, close: tr.price, priceDate: tr.date, source: '交易價預設（非即時報價）' };
+        }
+        await syncDocToFirestore('trades', tr.id, tr);
+      }
+
       saveDemoData();
-      await syncDocToFirestore('trades', tr.id, tr);
       recordTodaySnapshot();
       closeModal('detail-modal');
       showToast('已新增股票交易紀錄');
+      renderCurrentRoute();
+    }
+
+    if (e.target.id === 'add-fx-form') {
+      e.preventDefault();
+      const side = document.getElementById('fx-side').value;
+      const currency = document.getElementById('fx-cur').value;
+      const foreignRaw = Number(document.getElementById('fx-amt').value);
+      const rate = Number(document.getElementById('fx-rate').value);
+      const twdRes = parseIntAmount(document.getElementById('fx-twd').value, false);
+      if (!Number.isFinite(foreignRaw) || foreignRaw <= 0 || !Number.isFinite(rate) || rate <= 0 || !twdRes.ok) {
+        return showToast('請輸入有效的外幣金額、匯率與台幣整數金額', 'error');
+      }
+      const foreignAmount = currency === 'JPY' ? Math.round(foreignRaw) : Math.round(foreignRaw * 100);
+      const fx = {
+        id: `fx-${Date.now()}`,
+        side,
+        currency,
+        foreignAmount,
+        rate,
+        twdAmount: twdRes.value,
+        date: document.getElementById('fx-date').value || todayStr(),
+        note: document.getElementById('fx-note').value.trim(),
+      };
+      if (!Array.isArray(state.data.fxTrades)) state.data.fxTrades = [];
+      state.data.fxTrades.push(fx);
+      saveDemoData();
+      await syncDocToFirestore('fxTrades', fx.id, fx);
+      closeModal('detail-modal');
+      showToast('已新增購買外幣紀錄');
       renderCurrentRoute();
     }
 
@@ -2413,6 +2621,15 @@ function bindAppEvents() {
 
   // 搜尋欄位即時篩選 & CSV 匯入
   document.addEventListener('input', (e) => {
+    if (['fx-amt', 'fx-rate'].includes(e.target.id)) {
+      const fAmt = Number(document.getElementById('fx-amt')?.value);
+      const rate = Number(document.getElementById('fx-rate')?.value);
+      const twdEl = document.getElementById('fx-twd');
+      if (twdEl && Number.isFinite(fAmt) && fAmt > 0 && Number.isFinite(rate) && rate > 0) {
+        twdEl.value = Math.round(fAmt * rate);
+      }
+    }
+
     if (['f-month', 'f-cat', 'f-min', 'f-max', 'f-kw'].includes(e.target.id)) {
       state.txSearch.month = document.getElementById('f-month')?.value || '';
       state.txSearch.categoryId = document.getElementById('f-cat')?.value || '';
@@ -2424,6 +2641,14 @@ function bindAppEvents() {
   });
 
   document.addEventListener('change', async (e) => {
+    if (e.target.id === 'tr-side') {
+      const side = e.target.value;
+      const isBuyOrSell = side === 'buy' || side === 'sell';
+      document.getElementById('tr-buy-group')?.classList.toggle('hidden', !isBuyOrSell);
+      document.getElementById('tr-sell-group')?.classList.toggle('hidden', !isBuyOrSell);
+      document.getElementById('tr-div-group')?.classList.toggle('hidden', side !== 'cashDividend');
+    }
+
     if (e.target.id === 'csv-file' && e.target.files?.[0]) {
       const text = await e.target.files[0].text();
       const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
