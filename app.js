@@ -16,7 +16,11 @@ const DEFAULT_CATEGORIES = [
   { id: 'cat-med', name: '醫療', kind: 'expense', icon: '🏥', order: 7, archived: false },
   { id: 'cat-edu', name: '教育', kind: 'expense', icon: '📚', order: 8, archived: false },
   { id: 'cat-ins', name: '保險', kind: 'expense', icon: '🛡️', order: 9, archived: false },
-  { id: 'cat-exp-other', name: '其他支出', kind: 'expense', icon: '📦', order: 10, archived: false },
+  { id: 'cat-clothes', name: '衣服', kind: 'expense', icon: '👕', order: 10, archived: false },
+  { id: 'cat-karaoke', name: '卡拉OK', kind: 'expense', icon: '🎤', order: 11, archived: false },
+  { id: 'cat-xmas-gift', name: '聖誕禮物', kind: 'expense', icon: '🎄', order: 12, archived: false },
+  { id: 'cat-rent', name: '房租', kind: 'expense', icon: '🔑', order: 13, archived: false },
+  { id: 'cat-exp-other', name: '其他支出', kind: 'expense', icon: '📦', order: 14, archived: false },
   { id: 'cat-salary', name: '薪資／打工', kind: 'income', icon: '💼', order: 1, archived: false },
   { id: 'cat-bonus', name: '獎金', kind: 'income', icon: '🎁', order: 2, archived: false },
   { id: 'cat-inv-inc', name: '投資收益', kind: 'income', icon: '🪙', order: 3, archived: false },
@@ -510,12 +514,31 @@ export function computeOverview(d) {
 // ============================================================================
 // 4. 資料儲存層（Demo localStorage vs Firebase Firestore）
 // ============================================================================
+function ensureDefaultCategories(categories) {
+  const list = Array.isArray(categories) ? [...categories] : [];
+  const existingIds = new Set(list.map((c) => c.id));
+  const added = [];
+  for (const def of DEFAULT_CATEGORIES) {
+    if (!existingIds.has(def.id)) {
+      const copy = { ...def };
+      list.push(copy);
+      added.push(copy);
+    }
+  }
+  return { list, added };
+}
+
 function loadDemoData() {
   try {
     const raw = localStorage.getItem(DEMO_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.accounts)) return parsed;
+      if (parsed && Array.isArray(parsed.accounts)) {
+        const { list, added } = ensureDefaultCategories(parsed.categories);
+        parsed.categories = list;
+        if (added.length) localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(parsed));
+        return parsed;
+      }
     }
   } catch {
     // 忽略毀損資料並重建
@@ -649,10 +672,17 @@ async function loadUserDataFromFirestore(user) {
   const budgets = {};
   for (const b of budgetsList) budgets[b.id] = b;
 
+  const { list: mergedCategories, added: addedCategories } = categories.length
+    ? ensureDefaultCategories(categories)
+    : { list: structuredClone(DEFAULT_CATEGORIES), added: [] };
+  for (const cat of addedCategories) {
+    await fsMod.setDoc(fsMod.doc(db, 'users', user.uid, 'categories', cat.id), cat);
+  }
+
   state.data = {
     profile: userSnap.exists() ? userSnap.data() : { displayName: user.displayName || '使用者', baseCurrency: 'TWD', settings: fresh.profile.settings },
     accounts,
-    categories: categories.length ? categories : structuredClone(DEFAULT_CATEGORIES),
+    categories: mergedCategories,
     transactions,
     trades,
     assets,
